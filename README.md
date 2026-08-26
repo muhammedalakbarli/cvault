@@ -1,17 +1,55 @@
 # Cvault
 
-Build curated collections of CVEs from the command line. Search the public NVD
-database, save vulnerabilities into named collections, and export them to Markdown.
+A command-line vulnerability triage tool. Point it at your project and it tells you
+**which vulnerabilities to fix first** - and exactly what to upgrade to.
 
-A vulnerability triage tool. It doesn't just list CVEs - it tells you **which ones to
-fix first**, by combining three signals every security team relies on:
+It doesn't just list CVEs. It ranks them by combining four signals every security team
+relies on:
 
 - **CVSS** - how severe is it?
 - **CISA KEV** - is it *actually being exploited* right now?
 - **EPSS** - how *likely* is it to be exploited in the next 30 days?
+- **OSV.dev** - is *your exact package version* affected?
 
-Because a "critical" CVE nobody exploits is often less urgent than a "medium" one that's
-in active ransomware campaigns.
+Because a "critical" CVE nobody exploits is often less urgent than a "medium" one in
+active ransomware campaigns.
+
+## Scan your project
+
+The daily driver. Read a dependency file, check every pinned package against OSV.dev,
+enrich with exploitation data, and rank by priority:
+
+```bash
+python3 cvault.py scan requirements.txt
+```
+
+```
++------------- Vulnerabilities found --------------+
+|    Packages scanned   5                          |
+| Vulnerable packages   5                          |
+|            Findings   49                          |
+|       High priority   3                          |
++--------------------------------------------------+
+
+Priority  Package        CVE             Severity  EPSS  Fix
+ 88 HIGH   django@3.2.0   CVE-2022-34265  CRITICAL   73%  4.0.6
+ 77 HIGH   django@3.2.0   CVE-2021-35042  CRITICAL   44%  3.2.5
+ 70 HIGH   django@3.2.0   CVE-2023-24580  HIGH       63%  4.0.10
+
+Recommended upgrades
+  django 3.2.0 -> 6.0.8   fixes 37 CVE(s)
+  requests 2.31.0 -> 2.33.0   fixes 3 CVE(s)
+```
+
+Supported files: `requirements.txt`, `package-lock.json`, `package.json`,
+`poetry.lock`, `Pipfile.lock`, `go.mod`. Point it at a file or a whole project
+directory. Only exactly-pinned versions are checked (ranges like `^1.2.0` are skipped -
+scan a lockfile for full coverage).
+
+## Curated collections
+
+Beyond scanning, keep themed sets of CVEs - a study notebook, a research list, an
+advisory you're tracking:
 
 ```bash
 python3 cvault.py add CVE-2021-44228 CVE-2019-0708 CVE-2017-0144 -c classics
@@ -80,6 +118,8 @@ waits automatically, so it still works - just slower for large fetches).
 ## Commands
 
 ```
+cvault.py scan <path>                   scan a dependency file or project dir for CVEs
+    -c <name>                           also save findings to a collection
 cvault.py fetch <keyword> -c <name>     search NVD and add results to a collection
     --severity CRITICAL                 filter by CVSS v3 severity
     --cwe CWE-89                         filter by weakness type
@@ -131,6 +171,9 @@ rate-limited,                      one JSON file per
 retried (nvd.py)                   collection, dedup by CVE ID
 ```
 
+- **`osv.py`** - queries OSV.dev per package (in parallel) for version-precise matches.
+- **`cvss.py`** - computes the CVSS v3.1 base score from a vector string, no API needed.
+- **`parsers.py`** - reads dependency files into (ecosystem, name, version) tuples.
 - **`nvd.py`** - API client that respects NVD's rate limit and retries on 429/503.
 - **`model.py`** - turns a raw NVD record into a clean `CVE` object; prefers CVSS
   v3.1 score over v3.0 over v2, extracts CWEs and references.
@@ -144,9 +187,9 @@ retried (nvd.py)                   collection, dedup by CVE ID
 python3 -m unittest discover -s tests -t .
 ```
 
-26 tests, all offline (network responses are mocked) - parsing, CVSS version
-priority, KEV/EPSS enrichment, the priority formula, collection storage, dedup,
-search, and Markdown export.
+35 tests, all offline (network responses are mocked) - NVD/OSV parsing, the CVSS
+base-score calculator, dependency-file parsers, KEV/EPSS enrichment, the priority
+formula, finding dedup, collection storage, search, and Markdown export.
 
 ## Data sources
 
@@ -155,14 +198,15 @@ search, and Markdown export.
 | [NVD](https://nvd.nist.gov/) | CVE records, CVSS scores, CWEs | Free (optional API key) |
 | [CISA KEV](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) | Actively exploited list | Free, no key |
 | [EPSS](https://www.first.org/epss/) | Exploitation probability | Free, no key |
+| [OSV.dev](https://osv.dev/) | Package-version to vulnerability matching | Free, no key |
 
 ## Roadmap
 
 - [x] **KEV flag** - CISA Known Exploited Vulnerabilities
 - [x] **EPSS score** - exploitation probability
 - [x] **Priority ranking** - combined fix-first score
-- [ ] Dependency scan - read `requirements.txt` / `package.json` with **version-precise**
-      CPE matching (keyword matching is too noisy to ship)
+- [x] **Dependency scan** - version-precise matching via OSV.dev (`requirements.txt`,
+      `package-lock.json`, `poetry.lock`, `Pipfile.lock`, `go.mod`)
 - [ ] HTML export with priority/severity charts
 - [ ] `diff` between two collections (what changed since last scan)
 - [ ] Watch mode - alert when a new CVE matches a saved query

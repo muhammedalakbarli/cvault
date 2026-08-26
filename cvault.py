@@ -21,8 +21,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from cvault import __version__
 from cvault.enrich import EnrichError, KEVCatalog, enrich as enrich_cves
 from cvault.nvd import NVDClient, NVDError
-from cvault.report import (console, cve_table, show_cve, show_stats,
-                           to_markdown, triage_summary)
+from cvault.osv import OSVClient, dedup_findings
+from cvault.parsers import SUPPORTED, parse_file
+from cvault.report import (console, cve_table, scan_report, show_banner,
+                           show_cve, show_stats, to_markdown, triage_summary)
 from cvault.store import Collection
 
 
@@ -209,12 +211,73 @@ def cmd_delete(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_scan(args: argparse.Namespace) -> int:
+    """Scan a project's dependency file for known vulnerabilities via OSV.dev."""
+    target = Path(args.path).expanduser()
+    if not target.exists():
+        console.print(f"[red]Not found:[/] {target}")
+        return 2
+
+    # collect dependency files (a single file, or a directory to search)
+    files = []
+    if target.is_file():
+        files = [target]
+    else:
+        for name in SUPPORTED:
+            files += list(target.rglob(name))
+        files = [f for f in files if "node_modules" not in f.parts]
+    if not files:
+        console.print(f"[yellow]No supported dependency files found.[/] "
+                      f"Supported: {', '.join(SUPPORTED)}")
+        return 1
+
+    packages = []
+    for f in files:
+        try:
+            pkgs = parse_file(f)
+            packages += pkgs
+            console.print(f"[dim]Parsed {f}  ({len(pkgs)} pinned packages)[/]")
+        except (ValueError, Exception) as e:
+            console.print(f"[yellow]Skipped {f}: {e}[/]")
+    # dedup identical packages across files
+    packages = sorted(set(packages))
+    if not packages:
+        console.print("[yellow]No exactly-pinned packages to check.[/] "
+                      "(Ranges like ^1.2.0 are skipped — scan a lockfile for full coverage.)")
+        return 1
+
+    console.print(f"[dim]Querying OSV.dev for {len(packages)} packages...[/]")
+    with console.status("[cyan]Scanning..."):
+        findings, errors = OSVClient().scan(packages)
+        findings = dedup_findings(findings)
+        if findings:
+            try:
+                enrich_cves([f.cve for f in findings])
+            except EnrichError:
+                pass
+    for err in errors[:5]:
+        console.print(f"[yellow]  ! {err}[/]")
+
+    console.print()
+    scan_report(findings, len(packages), errors)
+
+    if args.collection and findings:
+        col = Collection.load(args.collection)
+        for f in findings:
+            col.add(f.cve)
+        col.save()
+        console.print(f"\n[green]Saved {len(findings)} CVEs to collection '{args.collection}'.[/]")
+    return 1 if findings else 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="cvault",
         description="Cvault - build CVE collections from open NVD data",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""examples:
+  cvault.py scan requirements.txt         scan a dependency file for CVEs
+  cvault.py scan . -c my-project          scan a project and save findings
   cvault.py fetch log4j --collection log4shell --limit 30
   cvault.py fetch --severity CRITICAL --cwe CWE-89 -c sql-injection
   cvault.py add CVE-2021-44228 CVE-2014-6271 -c classics
@@ -224,7 +287,7 @@ def build_parser() -> argparse.ArgumentParser:
   cvault.py export log4shell --file log4shell.md
 """)
     p.add_argument("-v", "--version", action="version", version=f"Cvault {__version__}")
-    sub = p.add_subparsers(dest="command", required=True)
+    sub = p.add_subparsers(dest="command")
 
     f = sub.add_parser("fetch", help="search NVD and add results to a collection")
     f.add_argument("keyword", nargs="?", help="keyword (e.g. log4j, sudo, wordpress)")
@@ -235,6 +298,11 @@ def build_parser() -> argparse.ArgumentParser:
     f.add_argument("--note", help="attach a note to the collection")
     f.add_argument("--raw", action="store_true", help="skip KEV + EPSS enrichment")
     f.set_defaults(func=cmd_fetch)
+
+    sc = sub.add_parser("scan", help="scan a project's dependencies for known vulnerabilities")
+    sc.add_argument("path", help="dependency file or project directory")
+    sc.add_argument("-c", "--collection", help="also save findings to this collection")
+    sc.set_defaults(func=cmd_scan)
 
     a = sub.add_parser("add", help="add specific CVE(s) to a collection")
     a.add_argument("cve", nargs="+", help="CVE IDs")
@@ -279,7 +347,12 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main() -> int:
-    args = build_parser().parse_args()
+    parser = build_parser()
+    args = parser.parse_args()
+    if not getattr(args, "command", None):
+        show_banner()
+        parser.print_help()
+        return 0
     try:
         return args.func(args)
     except KeyboardInterrupt:

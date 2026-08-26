@@ -270,3 +270,76 @@ class TestEnrich(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+class TestCVSS(unittest.TestCase):
+    def test_known_scores(self) -> None:
+        from cvault.cvss import base_score
+        # Log4Shell (scope changed, full impact) = 10.0
+        self.assertEqual(base_score("CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:H"), 10.0)
+        # Heartbleed = 7.5
+        self.assertEqual(base_score("CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N"), 7.5)
+
+    def test_severity_mapping(self) -> None:
+        from cvault.cvss import severity_of
+        self.assertEqual(severity_of(0.0), "NONE")
+        self.assertEqual(severity_of(3.9), "LOW")
+        self.assertEqual(severity_of(6.9), "MEDIUM")
+        self.assertEqual(severity_of(8.9), "HIGH")
+        self.assertEqual(severity_of(9.8), "CRITICAL")
+
+    def test_bad_vector_returns_zero(self) -> None:
+        from cvault.cvss import base_score
+        self.assertEqual(base_score("garbage"), 0.0)
+        self.assertEqual(base_score(""), 0.0)
+
+
+class TestParsers(unittest.TestCase):
+    def test_requirements_only_exact_pins(self) -> None:
+        from cvault.parsers import parse_requirements
+        pkgs = parse_requirements("django==3.2.0\nrequests == 2.31.0\nflask>=2.0\n# c\n-e .\n")
+        self.assertEqual(pkgs, [("PyPI", "django", "3.2.0"), ("PyPI", "requests", "2.31.0")])
+
+    def test_package_json_skips_ranges(self) -> None:
+        from cvault.parsers import parse_package_json
+        pkgs = parse_package_json('{"dependencies":{"lodash":"4.17.15","react":"^18.0.0"}}')
+        self.assertEqual(pkgs, [("npm", "lodash", "4.17.15")])
+
+    def test_package_lock_v2(self) -> None:
+        from cvault.parsers import parse_package_lock
+        lock = '{"packages":{"":{"name":"root"},"node_modules/lodash":{"version":"4.17.15"}}}'
+        self.assertEqual(parse_package_lock(lock), [("npm", "lodash", "4.17.15")])
+
+
+class TestOSV(unittest.TestCase):
+    OSV_VULN = {
+        "id": "GHSA-xxxx",
+        "summary": "SQL injection in example",
+        "published": "2022-01-01T00:00:00Z",
+        "aliases": ["CVE-2022-1234", "PYSEC-2022-1"],
+        "severity": [{"type": "CVSS_V3", "score": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"}],
+        "affected": [{"ranges": [{"events": [{"introduced": "0"}, {"fixed": "3.2.5"}]}]}],
+    }
+
+    def test_builds_cve_from_osv(self) -> None:
+        from cvault.osv import _cve_from_osv
+        cve, fixed = _cve_from_osv(self.OSV_VULN)
+        self.assertEqual(cve.id, "CVE-2022-1234")      # prefers CVE alias over GHSA
+        self.assertEqual(cve.severity, "CRITICAL")     # computed from vector (9.8)
+        self.assertEqual(fixed, "3.2.5")
+
+    def test_no_cve_alias_uses_osv_id(self) -> None:
+        from cvault.osv import _cve_from_osv
+        vuln = {"id": "GHSA-only", "aliases": [], "severity": [], "summary": "x"}
+        cve, _ = _cve_from_osv(vuln)
+        self.assertEqual(cve.id, "GHSA-only")
+
+    def test_dedup_picks_nearest_upgrade(self) -> None:
+        from cvault.osv import Finding, dedup_findings
+        cve = CVE(id="CVE-2021-23337", severity="HIGH", score=7.2)
+        # same CVE, two branches: 4.17.21 and 4.18.0; installed 4.17.15 -> nearest is 4.17.21
+        a = Finding("npm", "lodash", "4.17.15", cve, "GHSA-a", "4.17.21")
+        b = Finding("npm", "lodash", "4.17.15", cve, "GHSA-a", "4.18.0")
+        out = dedup_findings([a, b])
+        self.assertEqual(len(out), 1)
+        self.assertEqual(out[0].fixed_version, "4.17.21")

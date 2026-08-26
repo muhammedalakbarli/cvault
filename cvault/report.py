@@ -177,3 +177,90 @@ def to_markdown(col: Collection) -> str:
             lines.append(f"| {link} | {c.severity or '-'} | {c.score or '-'} | {c.year} | {cwe} | {desc} |")
     lines += ["", "*Generated with Cvault from NVD, CISA KEV and FIRST EPSS data.*"]
     return "\n".join(lines)
+
+
+def scan_report(findings, packages_scanned: int, errors: list[str]) -> None:
+    """Render a dependency-scan result: what's vulnerable and what to upgrade."""
+    from collections import defaultdict
+
+    vulnerable_pkgs = {(f.ecosystem, f.package, f.version) for f in findings}
+    urgent = [f for f in findings if f.priority >= 95]
+    high = [f for f in findings if 70 <= f.priority < 95]
+
+    # summary
+    grid = Table.grid(padding=(0, 3))
+    grid.add_column(style="dim", justify="right")
+    grid.add_column(style="bold")
+    grid.add_row("Packages scanned", str(packages_scanned))
+    grid.add_row("Vulnerable packages", str(len(vulnerable_pkgs)))
+    grid.add_row("Findings", str(len(findings)))
+    if urgent:
+        grid.add_row("Urgent", Text(str(len(urgent)), style="bold white on red"))
+    if high:
+        grid.add_row("High priority", Text(str(len(high)), style="bold red"))
+    if errors:
+        grid.add_row("Query errors", Text(str(len(errors)), style="yellow"))
+    title = "[bold green]No known vulnerabilities[/]" if not findings else "[bold red]Vulnerabilities found[/]"
+    console.print(Panel(grid, title=title, border_style="green" if not findings else "red"))
+
+    if not findings:
+        return
+
+    # findings table, highest priority first
+    t = Table(box=None, header_style="bold", pad_edge=False, title="\nFindings (highest priority first)")
+    t.add_column("Priority", justify="right")
+    t.add_column("Package", style="cyan")
+    t.add_column("CVE", style="cyan")
+    t.add_column("Severity")
+    t.add_column("EPSS", justify="right")
+    t.add_column("Fix", style="green")
+    for f in sorted(findings, key=lambda x: -x.priority):
+        prio = Text(f"{f.priority} {f.cve.priority_label}",
+                    style=PRIO_COLOR.get(f.cve.priority_label, "dim"))
+        kev_mark = " KEV" if f.cve.kev else ""
+        epss = f"{f.cve.epss*100:.0f}%" if f.cve.epss else "-"
+        t.add_row(prio, f"{f.package}@{f.version}", f.cve.id + kev_mark,
+                  sev_text(f.cve), epss,
+                  f.fixed_version or "-")
+    console.print(t)
+
+    # recommended upgrades — the actionable takeaway
+    upgrades: dict[tuple[str, str, str], set[str]] = defaultdict(set)
+    for f in findings:
+        if f.fixed_version:
+            upgrades[(f.ecosystem, f.package, f.version)].add(f.fixed_version)
+    if upgrades:
+        console.print("\n[bold]Recommended upgrades[/]")
+        for (eco, pkg, ver), fixes in sorted(upgrades.items()):
+            target = sorted(fixes, key=lambda v: [int(x) if x.isdigit() else x
+                                                  for x in v.replace("-", ".").split(".")])[-1]
+            n = sum(1 for f in findings if f.package == pkg and f.version == ver)
+            console.print(f"  [cyan]{pkg}[/] {ver} [dim]->[/] [green]{target}[/]  "
+                          f"[dim]fixes {n} CVE(s)[/]")
+
+
+BANNER = r"""
+   __________   _____       ____
+  / ____/ __ \ / ___/__  __/ / /_
+ / /   / / / / \__ \/ / / / / __/
+/ /___/ /_/ / ___/ / /_/ / / /_
+\____/\____/ /____/\__,_/_/\__/
+"""
+
+
+def show_banner(engine_info: dict | None = None) -> None:
+    """Print the Cvault banner (Metasploit-style header)."""
+    from cvault import __version__
+    text = Text()
+    text.append(BANNER.strip("\n"), style="bold cyan")
+    text.append(f"\n\n  Cvault v{__version__}", style="bold white")
+    text.append("  -  vulnerability triage from the command line\n", style="dim")
+    text.append("  Sources: ", style="dim")
+    text.append("NVD", style="cyan")
+    text.append(" + ", style="dim")
+    text.append("CISA KEV", style="red")
+    text.append(" + ", style="dim")
+    text.append("FIRST EPSS", style="yellow")
+    text.append(" + ", style="dim")
+    text.append("OSV.dev", style="green")
+    console.print(Panel(text, border_style="cyan", padding=(0, 2)))

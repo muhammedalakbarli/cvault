@@ -1,7 +1,7 @@
-"""NVD API klienti — sürət limitini gözləyən, təkrar cəhd edən çəkici.
+"""NVD API client - a fetcher that respects the rate limit and retries on failure.
 
-NVD açar olmadan hər 30 saniyədə 5 sorğuya icazə verir. Ona görə sorğular arasında
-təhlükəsiz fasilə qoyuruq. Açar varsa (NVD_API_KEY mühit dəyişəni), limit yüksəkdir.
+Without an API key, NVD allows 5 requests per 30 seconds, so we wait a safe interval
+between requests. With a key (NVD_API_KEY environment variable) the limit is higher.
 """
 from __future__ import annotations
 
@@ -15,9 +15,9 @@ from typing import Callable, Iterator
 from .model import CVE
 
 BASE = "https://services.nvd.nist.gov/rest/json/cves/2.0"
-PAGE = 200                      # bir sorğuda çəkilən CVE sayı (maks 2000)
-NO_KEY_DELAY = 6.5              # açarsız: 30san/5 = 6san, ehtiyatla 6.5
-KEY_DELAY = 0.7                 # açarla daha sürətli
+PAGE = 200                      # CVEs fetched per request (max 2000)
+NO_KEY_DELAY = 6.5              # no key: 30s/5 = 6s, use 6.5 to be safe
+KEY_DELAY = 0.7                 # with a key, much faster
 
 
 class NVDError(Exception):
@@ -49,17 +49,17 @@ class NVDClient:
                     return json.load(r)
             except urllib.error.HTTPError as e:
                 if e.code in (403, 429, 503) and attempt < 3:
-                    time.sleep(self.delay * (attempt + 2))   # geri çəkilmə
+                    time.sleep(self.delay * (attempt + 2))   # back off
                     continue
                 raise NVDError(f"HTTP {e.code}: {e.reason}") from e
             except urllib.error.URLError as e:
                 if attempt < 3:
                     time.sleep(self.delay)
                     continue
-                raise NVDError(f"şəbəkə xətası: {e.reason}") from e
-        raise NVDError("təkrar cəhdlər tükəndi")
+                raise NVDError(f"network error: {e.reason}") from e
+        raise NVDError("retries exhausted")
 
-    # ---------- axtarış ----------
+    # ---------- search ----------
 
     def search(
         self,
@@ -69,7 +69,7 @@ class NVDClient:
         limit: int = 100,
         on_page: Callable[[int, int], None] | None = None,
     ) -> Iterator[CVE]:
-        """Verilmiş şərtlərə uyğun CVE-ləri səhifə-səhifə çəkir (limitə qədər)."""
+        """Fetch CVEs matching the given filters, page by page, up to `limit`."""
         params_base = {
             "keywordSearch": keyword,
             "cvssV3Severity": severity.upper() if severity else None,

@@ -1,4 +1,5 @@
 __pycache__/
 *.pyc
 data/collections/
+data/kev_cache.json
 *.md.bak

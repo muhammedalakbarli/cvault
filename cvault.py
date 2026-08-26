@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""Cvault — CVE kolleksiyaları qurmaq üçün əmr sətri aləti.
+"""Cvault - a command-line tool for building CVE collections.
 
-Nümunələr:
-    python3 cvault.py fetch log4j --kolleksiya log4shell --limit 30
-    python3 cvault.py fetch --ciddilik CRITICAL --cwe CWE-89 --kolleksiya sql-injection
-    python3 cvault.py add CVE-2021-44228 --kolleksiya oyrendiklerim
+Examples:
+    python3 cvault.py fetch log4j --collection log4shell --limit 30
+    python3 cvault.py fetch --severity CRITICAL --cwe CWE-89 --collection sql-injection
+    python3 cvault.py add CVE-2021-44228 --collection learned
     python3 cvault.py show CVE-2021-44228
     python3 cvault.py list
     python3 cvault.py view log4shell
-    python3 cvault.py export log4shell --fayl log4shell.md
+    python3 cvault.py export log4shell --file log4shell.md
 """
 from __future__ import annotations
 
@@ -22,72 +22,72 @@ from cvault import __version__
 from cvault.enrich import EnrichError, KEVCatalog, enrich as enrich_cves
 from cvault.nvd import NVDClient, NVDError
 from cvault.report import (console, cve_table, show_cve, show_stats,
-                            to_markdown, triage_summary)
+                           to_markdown, triage_summary)
 from cvault.store import Collection
 
 
-def cmd_fetch(args: argparse.Namespace) -> int:
-    """NVD-dən CVE çəkib kolleksiyaya yazır."""
-    client = NVDClient()
-    col = Collection.load(args.kolleksiya)
-    if args.qeyd:
-        col.note = args.qeyd
-
-    açar = "var" if client.api_key else "yox (sürət limitli)"
-    console.print(f"[dim]NVD-dən çəkilir… API açarı: {açar}[/]")
-
-    yeni = 0
+def _enrich_collection(col: Collection) -> None:
+    """Enrich a collection with KEV + EPSS data."""
+    cves = list(col.cves.values())
+    if not cves:
+        return
     try:
-        with console.status("[cyan]Çəkilir…") as status:
+        with console.status("[cyan]Enriching with KEV + EPSS..."):
+            k, e = enrich_cves(cves)
+        for c in cves:
+            col.cves[c.id] = c
+        urgent = sum(1 for c in cves if c.kev)
+        msg = f"[dim]Enriched: {k} actively exploited (KEV), {e} EPSS scores[/]"
+        if urgent:
+            msg += f"  [bold red]- {urgent} URGENT[/]"
+        console.print(msg)
+    except EnrichError as ex:
+        console.print(f"[yellow]Enrichment skipped (offline?): {ex}[/]")
+
+
+def cmd_fetch(args: argparse.Namespace) -> int:
+    """Fetch CVEs from NVD into a collection."""
+    client = NVDClient()
+    col = Collection.load(args.collection)
+    if args.note:
+        col.note = args.note
+
+    key = "set" if client.api_key else "none (rate-limited)"
+    console.print(f"[dim]Fetching from NVD... API key: {key}[/]")
+
+    new = 0
+    try:
+        with console.status("[cyan]Fetching...") as status:
             def on_page(got: int, total: int) -> None:
-                status.update(f"[cyan]Çəkilir… {got}/{total}")
+                status.update(f"[cyan]Fetching... {got}/{total}")
             for cve in client.search(
-                keyword=args.açar_söz,
-                severity=args.ciddilik,
+                keyword=args.keyword,
+                severity=args.severity,
                 cwe=args.cwe,
                 limit=args.limit,
                 on_page=on_page,
             ):
                 if col.add(cve):
-                    yeni += 1
+                    new += 1
     except NVDError as e:
-        console.print(f"[red]NVD xətası:[/] {e}")
+        console.print(f"[red]NVD error:[/] {e}")
         return 2
     except KeyboardInterrupt:
-        console.print("\n[yellow]Dayandırıldı — indiyə qədər çəkilənlər saxlanılır.[/]")
+        console.print("\n[yellow]Stopped - what was fetched so far is kept.[/]")
 
-    if not args.xam:
+    if not args.raw:
         _enrich_collection(col)
     col.save()
-    console.print(f"[green]{yeni} yeni CVE əlavə edildi[/] "
-                  f"→ [bold]{col.name}[/] (cəmi {col.stats['say']})")
+    console.print(f"[green]{new} new CVEs added[/] "
+                  f"-> [bold]{col.name}[/] (total {col.stats['count']})")
     console.print()
     show_stats(col)
     return 0
 
 
-def _enrich_collection(col):
-    """Kolleksiyanı KEV + EPSS ilə zənginləşdirir."""
-    cves = list(col.cves.values())
-    if not cves:
-        return
-    try:
-        with console.status("[cyan]KEV + EPSS ilə zənginləşdirilir..."):
-            k, e = enrich_cves(cves)
-        for c in cves:
-            col.cves[c.id] = c
-        tecili = sum(1 for c in cves if c.kev)
-        msg = f"[dim]Zənginləşdi: {k} istismar olunan (KEV), {e} EPSS bali[/]"
-        if tecili:
-            msg += f"  [bold red]· {tecili} TECILI[/]"
-        console.print(msg)
-    except EnrichError as ex:
-        console.print(f"[yellow]Zənginləşdirmə atlandi (offline?): {ex}[/]")
-
-
 def cmd_add(args: argparse.Namespace) -> int:
     client = NVDClient()
-    col = Collection.load(args.kolleksiya)
+    col = Collection.load(args.collection)
     added = 0
     for cid in args.cve:
         try:
@@ -96,15 +96,15 @@ def cmd_add(args: argparse.Namespace) -> int:
             console.print(f"[red]{cid}: {e}[/]")
             continue
         if cve is None:
-            console.print(f"[yellow]{cid}: tapılmadı[/]")
+            console.print(f"[yellow]{cid}: not found[/]")
             continue
         col.add(cve)
         added += 1
-        console.print(f"[green]+ {cve.id}[/] {cve.severity} {cve.score} — {cve.description[:50]}")
+        console.print(f"[green]+ {cve.id}[/] {cve.severity} {cve.score} - {cve.description[:50]}")
     if added:
         _enrich_collection(col)
     col.save()
-    console.print(f"\n[bold]{added} CVE[/] → {col.name} (cəmi {col.stats['say']})")
+    console.print(f"\n[bold]{added} CVEs[/] -> {col.name} (total {col.stats['count']})")
     return 0
 
 
@@ -116,7 +116,7 @@ def cmd_show(args: argparse.Namespace) -> int:
         console.print(f"[red]{e}[/]")
         return 2
     if cve is None:
-        console.print(f"[yellow]{args.cve} tapılmadı[/]")
+        console.print(f"[yellow]{args.cve} not found[/]")
         return 1
     try:
         enrich_cves([cve])
@@ -129,47 +129,47 @@ def cmd_show(args: argparse.Namespace) -> int:
 def cmd_list(args: argparse.Namespace) -> int:
     cols = Collection.list_all()
     if not cols:
-        console.print("[dim]Hələ kolleksiya yoxdur. Başlamaq üçün:[/] "
-                      "python3 cvault.py fetch log4j --kolleksiya ilk")
+        console.print("[dim]No collections yet. To start:[/] "
+                      "python3 cvault.py fetch log4j --collection first")
         return 0
     from rich.table import Table
-    t = Table(title="Kolleksiyalar", box=None, header_style="bold")
-    t.add_column("Ad", style="cyan")
-    t.add_column("CVE sayı", justify="right")
-    for ad, say in cols:
-        t.add_row(ad, str(say))
+    t = Table(title="Collections", box=None, header_style="bold")
+    t.add_column("Name", style="cyan")
+    t.add_column("CVEs", justify="right")
+    for name, count in cols:
+        t.add_row(name, str(count))
     console.print(t)
     return 0
 
 
 def cmd_view(args: argparse.Namespace) -> int:
-    col = Collection.load(args.kolleksiya)
+    col = Collection.load(args.collection)
     if not col.cves:
-        console.print(f"[yellow]'{args.kolleksiya}' boşdur və ya yoxdur.[/]")
+        console.print(f"[yellow]'{args.collection}' is empty or does not exist.[/]")
         return 1
-    cves = col.search(args.axtar) if args.axtar else col.all()
-    if args.yalnız:
-        cves = [c for c in cves if c.severity == args.yalnız.upper()]
-    if args.tecili:
+    cves = col.search(args.search) if args.search else col.all()
+    if args.only:
+        cves = [c for c in cves if c.severity == args.only.upper()]
+    if args.exploited:
         cves = [c for c in cves if c.kev]
     enriched = any(c.epss or c.kev for c in col.cves.values())
-    if args.sirala == "prioritet" and enriched:
+    if args.sort == "priority" and enriched:
         cves = sorted(cves, key=lambda c: -c.priority)
     show_stats(col)
     triage_summary(col)
     console.print()
-    console.print(cve_table(cves, title=f"{col.name} ({len(cves)} CVE)", enriched=enriched))
+    console.print(cve_table(cves, title=f"{col.name} ({len(cves)} CVEs)", enriched=enriched))
     if not enriched:
-        console.print("[dim]Ipucu: istismar melumati ucun -> python3 cvault.py enrich "
+        console.print("[dim]Tip: add exploitation data with -> python3 cvault.py enrich "
                       + col.name + "[/]")
     return 0
 
 
-def cmd_enrich(args):
-    """Movcud kolleksiyani KEV + EPSS ile yenileyir."""
-    col = Collection.load(args.kolleksiya)
+def cmd_enrich(args: argparse.Namespace) -> int:
+    """Update an existing collection with KEV + EPSS data."""
+    col = Collection.load(args.collection)
     if not col.cves:
-        console.print(f"[yellow]'{args.kolleksiya}' bosdur ve ya yoxdur.[/]")
+        console.print(f"[yellow]'{args.collection}' is empty or does not exist.[/]")
         return 1
     _enrich_collection(col)
     col.save()
@@ -179,100 +179,100 @@ def cmd_enrich(args):
 
 
 def cmd_export(args: argparse.Namespace) -> int:
-    col = Collection.load(args.kolleksiya)
+    col = Collection.load(args.collection)
     if not col.cves:
-        console.print(f"[yellow]'{args.kolleksiya}' boşdur və ya yoxdur.[/]")
+        console.print(f"[yellow]'{args.collection}' is empty or does not exist.[/]")
         return 1
     md = to_markdown(col)
-    if args.fayl:
-        Path(args.fayl).write_text(md, encoding="utf-8")
-        console.print(f"[green]Yazıldı:[/] {args.fayl} ({col.stats['say']} CVE)")
+    if args.file:
+        Path(args.file).write_text(md, encoding="utf-8")
+        console.print(f"[green]Written:[/] {args.file} ({col.stats['count']} CVEs)")
     else:
         print(md)
     return 0
 
 
 def cmd_remove(args: argparse.Namespace) -> int:
-    col = Collection.load(args.kolleksiya)
+    col = Collection.load(args.collection)
     n = sum(col.remove(cid) for cid in args.cve)
     col.save()
-    console.print(f"[green]{n} CVE silindi[/] → {col.name}")
+    console.print(f"[green]{n} CVEs removed[/] -> {col.name}")
     return 0
 
 
 def cmd_delete(args: argparse.Namespace) -> int:
-    col = Collection.load(args.kolleksiya)
+    col = Collection.load(args.collection)
     if col.delete():
-        console.print(f"[green]Kolleksiya silindi:[/] {args.kolleksiya}")
+        console.print(f"[green]Collection deleted:[/] {args.collection}")
     else:
-        console.print(f"[yellow]Tapılmadı:[/] {args.kolleksiya}")
+        console.print(f"[yellow]Not found:[/] {args.collection}")
     return 0
 
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="cvault",
-        description="Cvault — açıq NVD məlumatlarından CVE kolleksiyaları qur",
+        description="Cvault - build CVE collections from open NVD data",
         formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="""nümunələr:
-  cvault.py fetch log4j --kolleksiya log4shell --limit 30
-  cvault.py fetch --ciddilik CRITICAL --cwe CWE-89 -k sql-injection
-  cvault.py add CVE-2021-44228 CVE-2014-6271 -k klassiklər
-  cvault.py view log4shell --yalnız CRITICAL
-  cvault.py export log4shell --fayl log4shell.md
-  cvault.py enrich log4shell              KEV + EPSS istismar məlumatı əlavə et
-  cvault.py view log4shell --tecili       yalnız real istismar olunanlar
+        epilog="""examples:
+  cvault.py fetch log4j --collection log4shell --limit 30
+  cvault.py fetch --severity CRITICAL --cwe CWE-89 -c sql-injection
+  cvault.py add CVE-2021-44228 CVE-2014-6271 -c classics
+  cvault.py view log4shell --only CRITICAL
+  cvault.py enrich log4shell              add KEV + EPSS exploitation data
+  cvault.py view log4shell --exploited    only the actively-exploited ones
+  cvault.py export log4shell --file log4shell.md
 """)
     p.add_argument("-v", "--version", action="version", version=f"Cvault {__version__}")
-    sub = p.add_subparsers(dest="əmr", required=True)
+    sub = p.add_subparsers(dest="command", required=True)
 
-    f = sub.add_parser("fetch", help="NVD-dən axtarıb kolleksiyaya çək")
-    f.add_argument("açar_söz", nargs="?", help="açar söz (məs. log4j, sudo, wordpress)")
-    f.add_argument("-k", "--kolleksiya", required=True, help="kolleksiya adı")
-    f.add_argument("--ciddilik", choices=["LOW", "MEDIUM", "HIGH", "CRITICAL"], help="CVSS v3 ciddiliyi")
-    f.add_argument("--cwe", help="zəiflik tipi (məs. CWE-89 = SQL injection)")
-    f.add_argument("--limit", type=int, default=50, help="maksimum CVE sayı (standart 50)")
-    f.add_argument("--qeyd", help="kolleksiyaya izah əlavə et")
-    f.add_argument("--xam", action="store_true", help="KEV+EPSS zənginləşdirməsini söndür")
+    f = sub.add_parser("fetch", help="search NVD and add results to a collection")
+    f.add_argument("keyword", nargs="?", help="keyword (e.g. log4j, sudo, wordpress)")
+    f.add_argument("-c", "--collection", required=True, help="collection name")
+    f.add_argument("--severity", choices=["LOW", "MEDIUM", "HIGH", "CRITICAL"], help="CVSS v3 severity")
+    f.add_argument("--cwe", help="weakness type (e.g. CWE-89 = SQL injection)")
+    f.add_argument("--limit", type=int, default=50, help="max number of CVEs (default 50)")
+    f.add_argument("--note", help="attach a note to the collection")
+    f.add_argument("--raw", action="store_true", help="skip KEV + EPSS enrichment")
     f.set_defaults(func=cmd_fetch)
 
-    a = sub.add_parser("add", help="konkret CVE(-ləri) kolleksiyaya əlavə et")
-    a.add_argument("cve", nargs="+", help="CVE ID-ləri")
-    a.add_argument("-k", "--kolleksiya", required=True)
+    a = sub.add_parser("add", help="add specific CVE(s) to a collection")
+    a.add_argument("cve", nargs="+", help="CVE IDs")
+    a.add_argument("-c", "--collection", required=True)
     a.set_defaults(func=cmd_add)
 
-    s = sub.add_parser("show", help="bir CVE-nin tam detalını göstər")
+    s = sub.add_parser("show", help="show full detail of one CVE")
     s.add_argument("cve", help="CVE ID")
     s.set_defaults(func=cmd_show)
 
-    ls = sub.add_parser("list", help="bütün kolleksiyaları göstər")
+    ls = sub.add_parser("list", help="list all collections")
     ls.set_defaults(func=cmd_list)
 
-    v = sub.add_parser("view", help="kolleksiyanı göstər")
-    v.add_argument("kolleksiya")
-    v.add_argument("--axtar", help="kolleksiya daxilində axtar")
-    v.add_argument("--yalnız", choices=["LOW", "MEDIUM", "HIGH", "CRITICAL"], help="yalnız bu ciddilik")
-    v.add_argument("--sirala", choices=["prioritet", "ciddilik"], default="prioritet",
-                   help="sıralama (standart: prioritet)")
-    v.add_argument("--tecili", action="store_true", help="yalnız KEV (real istismar olunan)")
+    v = sub.add_parser("view", help="show a collection")
+    v.add_argument("collection")
+    v.add_argument("--search", help="search within the collection")
+    v.add_argument("--only", choices=["LOW", "MEDIUM", "HIGH", "CRITICAL"], help="only this severity")
+    v.add_argument("--sort", choices=["priority", "severity"], default="priority",
+                   help="sort order (default: priority)")
+    v.add_argument("--exploited", action="store_true", help="only KEV (actively exploited)")
     v.set_defaults(func=cmd_view)
 
-    en = sub.add_parser("enrich", help="kolleksiyanı KEV + EPSS ilə zənginləşdir")
-    en.add_argument("kolleksiya")
+    en = sub.add_parser("enrich", help="enrich a collection with KEV + EPSS")
+    en.add_argument("collection")
     en.set_defaults(func=cmd_enrich)
 
-    e = sub.add_parser("export", help="kolleksiyanı Markdown-a ixrac et")
-    e.add_argument("kolleksiya")
-    e.add_argument("--fayl", help="çıxış faylı (verilməsə ekrana yazır)")
+    e = sub.add_parser("export", help="export a collection to Markdown")
+    e.add_argument("collection")
+    e.add_argument("--file", help="output file (prints to screen if omitted)")
     e.set_defaults(func=cmd_export)
 
-    rm = sub.add_parser("remove", help="kolleksiyadan CVE sil")
+    rm = sub.add_parser("remove", help="remove CVE(s) from a collection")
     rm.add_argument("cve", nargs="+")
-    rm.add_argument("-k", "--kolleksiya", required=True)
+    rm.add_argument("-c", "--collection", required=True)
     rm.set_defaults(func=cmd_remove)
 
-    d = sub.add_parser("delete", help="bütöv kolleksiyanı sil")
-    d.add_argument("kolleksiya")
+    d = sub.add_parser("delete", help="delete an entire collection")
+    d.add_argument("collection")
     d.set_defaults(func=cmd_delete)
 
     return p
@@ -283,7 +283,7 @@ def main() -> int:
     try:
         return args.func(args)
     except KeyboardInterrupt:
-        console.print("\n[yellow]Dayandırıldı.[/]")
+        console.print("\n[yellow]Stopped.[/]")
         return 130
 
 

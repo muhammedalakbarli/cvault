@@ -1,8 +1,8 @@
-"""Yerli kolleksiya anbarı.
+"""Local collection storage.
 
-Hər kolleksiya bir JSON faylıdır (data/collections/<ad>.json). Kolleksiya —
-mövzu üzrə yığılmış CVE dəstidir: "log4j", "sudo-privesc", "öyrəndiklərim" və s.
-Eyni CVE təkrar əlavə olunanda yenilənir, ikiləşmir.
+Each collection is a JSON file (data/collections/<name>.json). A collection is a
+themed set of CVEs: "log4shell", "sudo-privesc", "learned", etc. Adding an existing
+CVE updates it in place instead of duplicating.
 """
 from __future__ import annotations
 
@@ -24,13 +24,13 @@ class Collection:
         self.note = note
         self.created = created or time.strftime("%Y-%m-%d")
 
-    # ---------- əməliyyatlar ----------
+    # ---------- operations ----------
 
     def add(self, cve: CVE) -> bool:
-        """Yeni əlavə olunubsa True, artıq vardısa (yeniləndi) False."""
-        yeni = cve.id not in self.cves
+        """True if newly added, False if it already existed (updated)."""
+        is_new = cve.id not in self.cves
         self.cves[cve.id] = cve
-        return yeni
+        return is_new
 
     def remove(self, cve_id: str) -> bool:
         return self.cves.pop(cve_id.upper(), None) is not None
@@ -49,7 +49,7 @@ class Collection:
         for c in self.cves.values():
             by_sev[c.severity or "NONE"] = by_sev.get(c.severity or "NONE", 0) + 1
             by_year[c.year] = by_year.get(c.year, 0) + 1
-        return {"say": len(self.cves), "ciddilik": by_sev, "il": by_year}
+        return {"count": len(self.cves), "severity": by_sev, "year": by_year}
 
     # ---------- disk ----------
 

@@ -1,6 +1,6 @@
-"""Cvault testləri — şəbəkəyə bağlı deyil (NVD cavabı mock-lanır).
+"""Cvault tests - fully offline (network responses are mocked).
 
-İşlətmək:  python3 -m unittest discover -s tests -t .
+Run:  python3 -m unittest discover -s tests -t .
 """
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ sys.path.insert(0, str(ROOT))
 from cvault import model, store
 from cvault.model import CVE
 
-# NVD API-nin real cavab nümunəsi (qısaldılmış).
+# A shortened sample of a real NVD API response.
 NVD_SAMPLE = {
     "cve": {
         "id": "CVE-2021-44228",
@@ -25,7 +25,7 @@ NVD_SAMPLE = {
         "vulnStatus": "Analyzed",
         "descriptions": [
             {"lang": "en", "value": "Apache Log4j2 JNDI features do not protect against attacker controlled LDAP endpoints (Log4Shell)."},
-            {"lang": "es", "value": "İspanca təsvir."},
+            {"lang": "es", "value": "Descripcion en espanol."},
         ],
         "metrics": {
             "cvssMetricV31": [{
@@ -48,7 +48,7 @@ NVD_SAMPLE = {
 
 
 class TestModel(unittest.TestCase):
-    def test_nvd_cavabı_parçalanır(self) -> None:
+    def test_parses_nvd_response(self) -> None:
         c = CVE.from_nvd(NVD_SAMPLE)
         self.assertEqual(c.id, "CVE-2021-44228")
         self.assertEqual(c.severity, "CRITICAL")
@@ -57,48 +57,48 @@ class TestModel(unittest.TestCase):
         self.assertEqual(c.year, "2021")
         self.assertEqual(c.published, "2021-12-10")
 
-    def test_ingiliscə_təsvir_seçilir(self) -> None:
+    def test_picks_english_description(self) -> None:
         c = CVE.from_nvd(NVD_SAMPLE)
         self.assertIn("Log4Shell", c.description)
-        self.assertNotIn("İspanca", c.description)
+        self.assertNotIn("espanol", c.description)
 
-    def test_cwe_çıxarılır_və_sıralanır(self) -> None:
+    def test_extracts_and_sorts_cwes(self) -> None:
         c = CVE.from_nvd(NVD_SAMPLE)
         self.assertEqual(c.cwes, ["CWE-400", "CWE-502"])
 
-    def test_v31_v2dən_üstün(self) -> None:
-        """CVSS v3.1 varsa, köhnə v2 balı yox, v3.1 seçilməlidir."""
+    def test_v31_preferred_over_v2(self) -> None:
+        """When CVSS v3.1 is present, it should be used, not the older v2 score."""
         c = CVE.from_nvd(NVD_SAMPLE)
         self.assertEqual(c.score, 10.0)
 
-    def test_yalnız_v2_olan_cve(self) -> None:
+    def test_v2_only_cve(self) -> None:
         raw = {"cve": {"id": "CVE-2008-0001", "published": "2008-01-01T00:00:00",
-                       "descriptions": [{"lang": "en", "value": "köhnə boşluq"}],
+                       "descriptions": [{"lang": "en", "value": "old vulnerability"}],
                        "metrics": {"cvssMetricV2": [{"cvssData": {"baseScore": 5.0}}]}}}
         c = CVE.from_nvd(raw)
         self.assertEqual(c.cvss_version, "2.0")
         self.assertEqual(c.score, 5.0)
 
-    def test_metriksiz_cve_çökmür(self) -> None:
+    def test_cve_without_metrics_does_not_crash(self) -> None:
         raw = {"cve": {"id": "CVE-2099-9999", "published": "2099-01-01T00:00:00",
-                       "descriptions": [{"lang": "en", "value": "hələ təhlil olunmayıb"}]}}
+                       "descriptions": [{"lang": "en", "value": "not analysed yet"}]}}
         c = CVE.from_nvd(raw)
         self.assertEqual(c.score, 0.0)
         self.assertEqual(c.severity, "")
 
-    def test_severity_sıralaması(self) -> None:
+    def test_severity_ranking(self) -> None:
         crit = CVE(id="a", severity="CRITICAL")
         low = CVE(id="b", severity="LOW")
         self.assertGreater(crit.severity_rank, low.severity_rank)
 
-    def test_matches_axtarış(self) -> None:
+    def test_matches_search(self) -> None:
         c = CVE.from_nvd(NVD_SAMPLE)
         self.assertTrue(c.matches("log4j"))
         self.assertTrue(c.matches("CVE-2021"))
         self.assertTrue(c.matches("cwe-502"))
         self.assertFalse(c.matches("wordpress"))
 
-    def test_gediş_dönüş(self) -> None:
+    def test_roundtrip(self) -> None:
         c = CVE.from_nvd(NVD_SAMPLE)
         c2 = CVE.from_dict(c.to_dict())
         self.assertEqual(c2.id, c.id)
@@ -117,112 +117,105 @@ class TestCollection(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def _cve(self, cid: str, sev: str = "HIGH", score: float = 7.5) -> CVE:
-        return CVE(id=cid, severity=sev, score=score, description=f"{cid} təsvir",
+        return CVE(id=cid, severity=sev, score=score, description=f"{cid} description",
                    published=f"{cid.split('-')[1]}-01-01")
 
-    def test_əlavə_və_təkrar(self) -> None:
+    def test_add_and_duplicate(self) -> None:
         col = store.Collection("test")
         self.assertTrue(col.add(self._cve("CVE-2021-1")))
-        self.assertFalse(col.add(self._cve("CVE-2021-1")))  # təkrar → yenilənir
+        self.assertFalse(col.add(self._cve("CVE-2021-1")))  # duplicate -> updated
         self.assertEqual(len(col.cves), 1)
 
-    def test_ciddiliyə_görə_sıralanır(self) -> None:
+    def test_sorted_by_severity(self) -> None:
         col = store.Collection("test")
         col.add(self._cve("CVE-2021-1", "LOW", 3.0))
         col.add(self._cve("CVE-2021-2", "CRITICAL", 9.8))
         col.add(self._cve("CVE-2021-3", "MEDIUM", 5.0))
-        sıra = [c.id for c in col.all()]
-        self.assertEqual(sıra[0], "CVE-2021-2")  # CRITICAL birinci
-        self.assertEqual(sıra[-1], "CVE-2021-1")  # LOW sonuncu
+        order = [c.id for c in col.all()]
+        self.assertEqual(order[0], "CVE-2021-2")  # CRITICAL first
+        self.assertEqual(order[-1], "CVE-2021-1")  # LOW last
 
-    def test_yaddaşa_yazılıb_oxunur(self) -> None:
-        col = store.Collection("test", note="mənim qeydim")
+    def test_saved_and_loaded(self) -> None:
+        col = store.Collection("test", note="my note")
         col.add(self._cve("CVE-2021-44228", "CRITICAL", 10.0))
         col.save()
 
-        geri = store.Collection.load("test")
-        self.assertEqual(geri.note, "mənim qeydim")
-        self.assertEqual(len(geri.cves), 1)
-        self.assertEqual(geri.cves["CVE-2021-44228"].score, 10.0)
+        back = store.Collection.load("test")
+        self.assertEqual(back.note, "my note")
+        self.assertEqual(len(back.cves), 1)
+        self.assertEqual(back.cves["CVE-2021-44228"].score, 10.0)
 
-    def test_statistika(self) -> None:
+    def test_stats(self) -> None:
         col = store.Collection("test")
         col.add(self._cve("CVE-2021-1", "CRITICAL"))
         col.add(self._cve("CVE-2020-1", "CRITICAL"))
         col.add(self._cve("CVE-2020-2", "HIGH"))
         s = col.stats
-        self.assertEqual(s["say"], 3)
-        self.assertEqual(s["ciddilik"]["CRITICAL"], 2)
-        self.assertEqual(s["il"]["2020"], 2)
+        self.assertEqual(s["count"], 3)
+        self.assertEqual(s["severity"]["CRITICAL"], 2)
+        self.assertEqual(s["year"]["2020"], 2)
 
-    def test_axtarış(self) -> None:
+    def test_search(self) -> None:
         col = store.Collection("test")
-        col.add(CVE(id="CVE-2021-1", description="apache log4j problemi"))
-        col.add(CVE(id="CVE-2021-2", description="nginx məsələsi"))
+        col.add(CVE(id="CVE-2021-1", description="apache log4j issue"))
+        col.add(CVE(id="CVE-2021-2", description="nginx matter"))
         self.assertEqual(len(col.search("log4j")), 1)
         self.assertEqual(len(col.search("apache")), 1)
         self.assertEqual(len(col.search("windows")), 0)
 
-    def test_silmə(self) -> None:
+    def test_remove(self) -> None:
         col = store.Collection("test")
         col.add(self._cve("CVE-2021-1"))
-        self.assertTrue(col.remove("cve-2021-1"))   # böyük-kiçik hərf fərqi olmamalı
+        self.assertTrue(col.remove("cve-2021-1"))   # case-insensitive
         self.assertFalse(col.remove("CVE-2021-1"))
         self.assertEqual(len(col.cves), 0)
 
-    def test_siyahı_və_silmə(self) -> None:
-        store.Collection("a").add_and_save = None
-        c1 = store.Collection("birinci"); c1.add(self._cve("CVE-2021-1")); c1.save()
-        c2 = store.Collection("ikinci"); c2.add(self._cve("CVE-2021-2")); c2.save()
-        adlar = {ad for ad, _ in store.Collection.list_all()}
-        self.assertEqual(adlar, {"birinci", "ikinci"})
+    def test_list_and_delete(self) -> None:
+        c1 = store.Collection("first"); c1.add(self._cve("CVE-2021-1")); c1.save()
+        c2 = store.Collection("second"); c2.add(self._cve("CVE-2021-2")); c2.save()
+        names = {name for name, _ in store.Collection.list_all()}
+        self.assertEqual(names, {"first", "second"})
         self.assertTrue(c1.delete())
-        adlar = {ad for ad, _ in store.Collection.list_all()}
-        self.assertEqual(adlar, {"ikinci"})
+        names = {name for name, _ in store.Collection.list_all()}
+        self.assertEqual(names, {"second"})
 
 
 class TestMarkdown(unittest.TestCase):
-    def test_markdown_ixracı(self) -> None:
+    def test_markdown_export(self) -> None:
         from cvault.report import to_markdown
-        col = store.Collection("test", note="izah")
+        col = store.Collection("test", note="explanation")
         col.add(CVE(id="CVE-2021-44228", severity="CRITICAL", score=10.0,
-                    description="Log4Shell | pipe testi", cwes=["CWE-502"], published="2021-12-10"))
+                    description="Log4Shell | pipe test", cwes=["CWE-502"], published="2021-12-10"))
         md = to_markdown(col)
-        self.assertIn("# CVE Kolleksiyası: test", md)
-        self.assertIn("> izah", md)
+        self.assertIn("# CVE Collection: test", md)
+        self.assertIn("> explanation", md)
         self.assertIn("nvd.nist.gov/vuln/detail/CVE-2021-44228", md)
-        self.assertIn("\\|", md)   # pipe simvolu qaçırılmalıdır (cədvəli pozmasın)
+        self.assertIn("\\|", md)   # pipe must be escaped so it does not break the table
 
-
-if __name__ == "__main__":
-    unittest.main(verbosity=2)
-
-
-# --------------------------------------------------------- zənginləşdirmə
 
 class TestPriority(unittest.TestCase):
-    def test_kev_hər_şeydən_üstün(self) -> None:
-        """KEV-də olan orta boşluq, KEV-də olmayan kritik boşluqdan üstün olmalıdır."""
-        kev_orta = CVE(id="a", severity="MEDIUM", score=5.0, kev=True, epss=0.1)
-        kritik_təmiz = CVE(id="b", severity="CRITICAL", score=9.8, kev=False, epss=0.02)
-        self.assertGreater(kev_orta.priority, kritik_təmiz.priority)
+    def test_kev_outranks_everything(self) -> None:
+        """A medium CVE in KEV should outrank a critical CVE that is not exploited."""
+        kev_medium = CVE(id="a", severity="MEDIUM", score=5.0, kev=True, epss=0.1)
+        critical_clean = CVE(id="b", severity="CRITICAL", score=9.8, kev=False, epss=0.02)
+        self.assertGreater(kev_medium.priority, critical_clean.priority)
 
-    def test_ransomware_ən_yüksək(self) -> None:
+    def test_ransomware_is_highest(self) -> None:
         self.assertEqual(CVE(id="a", kev=True, kev_ransomware=True).priority, 100)
         self.assertEqual(CVE(id="b", kev=True, kev_ransomware=False).priority, 95)
 
-    def test_kev_olmayan_89dan_yuxarı_qalxmır(self) -> None:
-        maks = CVE(id="a", severity="CRITICAL", score=10.0, kev=False, epss=1.0)
-        self.assertLessEqual(maks.priority, 89)
+    def test_non_kev_capped_at_89(self) -> None:
+        maxed = CVE(id="a", severity="CRITICAL", score=10.0, kev=False, epss=1.0)
+        self.assertLessEqual(maxed.priority, 89)
 
-    def test_epss_prioriteti_qaldırır(self) -> None:
-        aşağı = CVE(id="a", score=6.0, epss=0.01)
-        yüksək = CVE(id="b", score=6.0, epss=0.95)
-        self.assertGreater(yüksək.priority, aşağı.priority)
+    def test_epss_raises_priority(self) -> None:
+        low = CVE(id="a", score=6.0, epss=0.01)
+        high = CVE(id="b", score=6.0, epss=0.95)
+        self.assertGreater(high.priority, low.priority)
 
-    def test_etiketlər(self) -> None:
-        self.assertEqual(CVE(id="a", kev=True).priority_label, "TƏCİLİ")
-        self.assertEqual(CVE(id="b", score=1.0, epss=0.0).priority_label, "AŞAĞI")
+    def test_labels(self) -> None:
+        self.assertEqual(CVE(id="a", kev=True).priority_label, "URGENT")
+        self.assertEqual(CVE(id="b", score=1.0, epss=0.0).priority_label, "LOW")
 
 
 class TestEnrich(unittest.TestCase):
@@ -230,19 +223,19 @@ class TestEnrich(unittest.TestCase):
         from cvault import enrich
         self.enrich = enrich
         self._orig_fetch = enrich.fetch_epss
-        # KEV kataloqunu mock-layırıq (şəbəkəsiz)
+        # Mock the KEV catalogue (offline).
         self.kev = enrich.KEVCatalog({
             "CVE-2021-44228": {"ransomware": True, "due": "2021-12-24",
-                               "vendor": "Apache", "product": "Log4j", "action": "yamağı tət", "added": "2021-12-10"},
+                               "vendor": "Apache", "product": "Log4j", "action": "apply patch", "added": "2021-12-10"},
             "CVE-2014-0160": {"ransomware": False, "due": "2022-05-25",
-                              "vendor": "OpenSSL", "product": "OpenSSL", "action": "yamağı tət", "added": "2022-05-04"},
+                              "vendor": "OpenSSL", "product": "OpenSSL", "action": "apply patch", "added": "2022-05-04"},
         })
 
     def tearDown(self) -> None:
         self.enrich.fetch_epss = self._orig_fetch
 
-    def test_kev_uyğunlaşması(self) -> None:
-        self.enrich.fetch_epss = lambda ids: {}   # EPSS-i söndür
+    def test_kev_matching(self) -> None:
+        self.enrich.fetch_epss = lambda ids: {}   # disable EPSS
         cves = [CVE(id="CVE-2021-44228", score=10.0), CVE(id="CVE-2099-0001", score=2.0)]
         k, e = self.enrich.enrich(cves, self.kev, use_epss=False)
         self.assertEqual(k, 1)
@@ -251,7 +244,7 @@ class TestEnrich(unittest.TestCase):
         self.assertEqual(cves[0].kev_due, "2021-12-24")
         self.assertFalse(cves[1].kev)
 
-    def test_epss_uyğunlaşması(self) -> None:
+    def test_epss_matching(self) -> None:
         self.enrich.fetch_epss = lambda ids: {"CVE-2021-44228": (0.975, 0.999)}
         cves = [CVE(id="CVE-2021-44228", score=10.0)]
         k, e = self.enrich.enrich(cves, self.kev)
@@ -259,17 +252,21 @@ class TestEnrich(unittest.TestCase):
         self.assertAlmostEqual(cves[0].epss, 0.975)
         self.assertAlmostEqual(cves[0].epss_percentile, 0.999)
 
-    def test_təkrar_zənginləşdirmə_köhnə_kevi_təmizləyir(self) -> None:
-        """KEV-dən çıxarılmış CVE təkrar zənginləşdirəndə bayraq düşməlidir."""
+    def test_re_enrichment_clears_stale_kev(self) -> None:
+        """A CVE removed from KEV should have its flag cleared on re-enrichment."""
         self.enrich.fetch_epss = lambda ids: {}
-        cve = CVE(id="CVE-2099-0001", kev=True, kev_ransomware=True)  # köhnə (səhv) bayraq
+        cve = CVE(id="CVE-2099-0001", kev=True, kev_ransomware=True)  # stale (wrong) flag
         self.enrich.enrich([cve], self.kev, use_epss=False)
         self.assertFalse(cve.kev)
         self.assertFalse(cve.kev_ransomware)
 
-    def test_zənginləşdirmə_gediş_dönüşdə_qalır(self) -> None:
+    def test_enrichment_survives_roundtrip(self) -> None:
         cve = CVE(id="CVE-2021-44228", kev=True, kev_ransomware=True,
                   kev_due="2021-12-24", epss=0.97, epss_percentile=0.99)
-        geri = CVE.from_dict(cve.to_dict())
-        self.assertTrue(geri.kev)
-        self.assertEqual(geri.priority, 100)
+        back = CVE.from_dict(cve.to_dict())
+        self.assertTrue(back.kev)
+        self.assertEqual(back.priority, 100)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

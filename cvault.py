@@ -19,8 +19,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from cvault import __version__
+from cvault.enrich import EnrichError, KEVCatalog, enrich as enrich_cves
 from cvault.nvd import NVDClient, NVDError
-from cvault.report import (console, cve_table, show_cve, show_stats, to_markdown)
+from cvault.report import (console, cve_table, show_cve, show_stats,
+                            to_markdown, triage_summary)
 from cvault.store import Collection
 
 
@@ -54,12 +56,33 @@ def cmd_fetch(args: argparse.Namespace) -> int:
     except KeyboardInterrupt:
         console.print("\n[yellow]Dayandırıldı — indiyə qədər çəkilənlər saxlanılır.[/]")
 
+    if not args.xam:
+        _enrich_collection(col)
     col.save()
     console.print(f"[green]{yeni} yeni CVE əlavə edildi[/] "
                   f"→ [bold]{col.name}[/] (cəmi {col.stats['say']})")
     console.print()
     show_stats(col)
     return 0
+
+
+def _enrich_collection(col):
+    """Kolleksiyanı KEV + EPSS ilə zənginləşdirir."""
+    cves = list(col.cves.values())
+    if not cves:
+        return
+    try:
+        with console.status("[cyan]KEV + EPSS ilə zənginləşdirilir..."):
+            k, e = enrich_cves(cves)
+        for c in cves:
+            col.cves[c.id] = c
+        tecili = sum(1 for c in cves if c.kev)
+        msg = f"[dim]Zənginləşdi: {k} istismar olunan (KEV), {e} EPSS bali[/]"
+        if tecili:
+            msg += f"  [bold red]· {tecili} TECILI[/]"
+        console.print(msg)
+    except EnrichError as ex:
+        console.print(f"[yellow]Zənginləşdirmə atlandi (offline?): {ex}[/]")
 
 
 def cmd_add(args: argparse.Namespace) -> int:
@@ -78,6 +101,8 @@ def cmd_add(args: argparse.Namespace) -> int:
         col.add(cve)
         added += 1
         console.print(f"[green]+ {cve.id}[/] {cve.severity} {cve.score} — {cve.description[:50]}")
+    if added:
+        _enrich_collection(col)
     col.save()
     console.print(f"\n[bold]{added} CVE[/] → {col.name} (cəmi {col.stats['say']})")
     return 0
@@ -93,6 +118,10 @@ def cmd_show(args: argparse.Namespace) -> int:
     if cve is None:
         console.print(f"[yellow]{args.cve} tapılmadı[/]")
         return 1
+    try:
+        enrich_cves([cve])
+    except EnrichError:
+        pass
     show_cve(cve)
     return 0
 
@@ -121,9 +150,31 @@ def cmd_view(args: argparse.Namespace) -> int:
     cves = col.search(args.axtar) if args.axtar else col.all()
     if args.yalnız:
         cves = [c for c in cves if c.severity == args.yalnız.upper()]
+    if args.tecili:
+        cves = [c for c in cves if c.kev]
+    enriched = any(c.epss or c.kev for c in col.cves.values())
+    if args.sirala == "prioritet" and enriched:
+        cves = sorted(cves, key=lambda c: -c.priority)
     show_stats(col)
+    triage_summary(col)
     console.print()
-    console.print(cve_table(cves, title=f"{col.name} ({len(cves)} CVE)"))
+    console.print(cve_table(cves, title=f"{col.name} ({len(cves)} CVE)", enriched=enriched))
+    if not enriched:
+        console.print("[dim]Ipucu: istismar melumati ucun -> python3 cvault.py enrich "
+                      + col.name + "[/]")
+    return 0
+
+
+def cmd_enrich(args):
+    """Movcud kolleksiyani KEV + EPSS ile yenileyir."""
+    col = Collection.load(args.kolleksiya)
+    if not col.cves:
+        console.print(f"[yellow]'{args.kolleksiya}' bosdur ve ya yoxdur.[/]")
+        return 1
+    _enrich_collection(col)
+    col.save()
+    console.print()
+    show_stats(col)
     return 0
 
 
@@ -169,6 +220,8 @@ def build_parser() -> argparse.ArgumentParser:
   cvault.py add CVE-2021-44228 CVE-2014-6271 -k klassiklər
   cvault.py view log4shell --yalnız CRITICAL
   cvault.py export log4shell --fayl log4shell.md
+  cvault.py enrich log4shell              KEV + EPSS istismar məlumatı əlavə et
+  cvault.py view log4shell --tecili       yalnız real istismar olunanlar
 """)
     p.add_argument("-v", "--version", action="version", version=f"Cvault {__version__}")
     sub = p.add_subparsers(dest="əmr", required=True)
@@ -180,6 +233,7 @@ def build_parser() -> argparse.ArgumentParser:
     f.add_argument("--cwe", help="zəiflik tipi (məs. CWE-89 = SQL injection)")
     f.add_argument("--limit", type=int, default=50, help="maksimum CVE sayı (standart 50)")
     f.add_argument("--qeyd", help="kolleksiyaya izah əlavə et")
+    f.add_argument("--xam", action="store_true", help="KEV+EPSS zənginləşdirməsini söndür")
     f.set_defaults(func=cmd_fetch)
 
     a = sub.add_parser("add", help="konkret CVE(-ləri) kolleksiyaya əlavə et")
@@ -198,7 +252,14 @@ def build_parser() -> argparse.ArgumentParser:
     v.add_argument("kolleksiya")
     v.add_argument("--axtar", help="kolleksiya daxilində axtar")
     v.add_argument("--yalnız", choices=["LOW", "MEDIUM", "HIGH", "CRITICAL"], help="yalnız bu ciddilik")
+    v.add_argument("--sirala", choices=["prioritet", "ciddilik"], default="prioritet",
+                   help="sıralama (standart: prioritet)")
+    v.add_argument("--tecili", action="store_true", help="yalnız KEV (real istismar olunan)")
     v.set_defaults(func=cmd_view)
+
+    en = sub.add_parser("enrich", help="kolleksiyanı KEV + EPSS ilə zənginləşdir")
+    en.add_argument("kolleksiya")
+    en.set_defaults(func=cmd_enrich)
 
     e = sub.add_parser("export", help="kolleksiyanı Markdown-a ixrac et")
     e.add_argument("kolleksiya")

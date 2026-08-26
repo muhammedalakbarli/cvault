@@ -196,3 +196,80 @@ class TestMarkdown(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+# --------------------------------------------------------- zənginləşdirmə
+
+class TestPriority(unittest.TestCase):
+    def test_kev_hər_şeydən_üstün(self) -> None:
+        """KEV-də olan orta boşluq, KEV-də olmayan kritik boşluqdan üstün olmalıdır."""
+        kev_orta = CVE(id="a", severity="MEDIUM", score=5.0, kev=True, epss=0.1)
+        kritik_təmiz = CVE(id="b", severity="CRITICAL", score=9.8, kev=False, epss=0.02)
+        self.assertGreater(kev_orta.priority, kritik_təmiz.priority)
+
+    def test_ransomware_ən_yüksək(self) -> None:
+        self.assertEqual(CVE(id="a", kev=True, kev_ransomware=True).priority, 100)
+        self.assertEqual(CVE(id="b", kev=True, kev_ransomware=False).priority, 95)
+
+    def test_kev_olmayan_89dan_yuxarı_qalxmır(self) -> None:
+        maks = CVE(id="a", severity="CRITICAL", score=10.0, kev=False, epss=1.0)
+        self.assertLessEqual(maks.priority, 89)
+
+    def test_epss_prioriteti_qaldırır(self) -> None:
+        aşağı = CVE(id="a", score=6.0, epss=0.01)
+        yüksək = CVE(id="b", score=6.0, epss=0.95)
+        self.assertGreater(yüksək.priority, aşağı.priority)
+
+    def test_etiketlər(self) -> None:
+        self.assertEqual(CVE(id="a", kev=True).priority_label, "TƏCİLİ")
+        self.assertEqual(CVE(id="b", score=1.0, epss=0.0).priority_label, "AŞAĞI")
+
+
+class TestEnrich(unittest.TestCase):
+    def setUp(self) -> None:
+        from cvault import enrich
+        self.enrich = enrich
+        self._orig_fetch = enrich.fetch_epss
+        # KEV kataloqunu mock-layırıq (şəbəkəsiz)
+        self.kev = enrich.KEVCatalog({
+            "CVE-2021-44228": {"ransomware": True, "due": "2021-12-24",
+                               "vendor": "Apache", "product": "Log4j", "action": "yamağı tət", "added": "2021-12-10"},
+            "CVE-2014-0160": {"ransomware": False, "due": "2022-05-25",
+                              "vendor": "OpenSSL", "product": "OpenSSL", "action": "yamağı tət", "added": "2022-05-04"},
+        })
+
+    def tearDown(self) -> None:
+        self.enrich.fetch_epss = self._orig_fetch
+
+    def test_kev_uyğunlaşması(self) -> None:
+        self.enrich.fetch_epss = lambda ids: {}   # EPSS-i söndür
+        cves = [CVE(id="CVE-2021-44228", score=10.0), CVE(id="CVE-2099-0001", score=2.0)]
+        k, e = self.enrich.enrich(cves, self.kev, use_epss=False)
+        self.assertEqual(k, 1)
+        self.assertTrue(cves[0].kev)
+        self.assertTrue(cves[0].kev_ransomware)
+        self.assertEqual(cves[0].kev_due, "2021-12-24")
+        self.assertFalse(cves[1].kev)
+
+    def test_epss_uyğunlaşması(self) -> None:
+        self.enrich.fetch_epss = lambda ids: {"CVE-2021-44228": (0.975, 0.999)}
+        cves = [CVE(id="CVE-2021-44228", score=10.0)]
+        k, e = self.enrich.enrich(cves, self.kev)
+        self.assertEqual(e, 1)
+        self.assertAlmostEqual(cves[0].epss, 0.975)
+        self.assertAlmostEqual(cves[0].epss_percentile, 0.999)
+
+    def test_təkrar_zənginləşdirmə_köhnə_kevi_təmizləyir(self) -> None:
+        """KEV-dən çıxarılmış CVE təkrar zənginləşdirəndə bayraq düşməlidir."""
+        self.enrich.fetch_epss = lambda ids: {}
+        cve = CVE(id="CVE-2099-0001", kev=True, kev_ransomware=True)  # köhnə (səhv) bayraq
+        self.enrich.enrich([cve], self.kev, use_epss=False)
+        self.assertFalse(cve.kev)
+        self.assertFalse(cve.kev_ransomware)
+
+    def test_zənginləşdirmə_gediş_dönüşdə_qalır(self) -> None:
+        cve = CVE(id="CVE-2021-44228", kev=True, kev_ransomware=True,
+                  kev_due="2021-12-24", epss=0.97, epss_percentile=0.99)
+        geri = CVE.from_dict(cve.to_dict())
+        self.assertTrue(geri.kev)
+        self.assertEqual(geri.priority, 100)

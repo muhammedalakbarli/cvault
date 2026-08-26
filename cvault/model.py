@@ -20,6 +20,12 @@ class CVE:
     cvss_version: str = ""
     cwes: list[str] = field(default_factory=list)
     refs: list[str] = field(default_factory=list)
+    # --- zənginləşdirmə (KEV + EPSS) ---
+    kev: bool = False                 # CISA-nın "istismar olunan" siyahısındadır?
+    kev_ransomware: bool = False      # ransomware kampaniyalarında istifadə olunur?
+    kev_due: str = ""                 # CISA-nın yamaq üçün son tarixi
+    epss: float = 0.0                 # növbəti 30 gündə istismar ehtimalı (0-1)
+    epss_percentile: float = 0.0      # bütün CVE-lər arasında sıralama (0-1)
 
     # ---------- NVD cavabından qurma ----------
 
@@ -65,6 +71,32 @@ class CVE:
             cwes=cwes,
             refs=refs,
         )
+
+    @property
+    def priority(self) -> int:
+        """0-100 "əvvəlcə bunu düzəlt" balı — professional prioritetləşdirmənin əsası.
+
+        Məntiq (CISA/FIRST tövsiyələrinə uyğun):
+          * KEV-də olan boşluq HƏMİŞƏ hər şeydən üstündür — çünki artıq istismar olunur.
+            Nəzəri CVSS balı deyil, real hücum faktı önəmlidir.
+          * KEV-də deyilsə: CVSS ciddiliyi (ağırlıq) + EPSS ehtimalı (nə qədər mümkün)
+            birləşir, amma tavan 89-dur ki, heç vaxt KEV-dən yuxarı qalxmasın.
+        """
+        if self.kev:
+            return 100 if self.kev_ransomware else 95
+        raw = self.score * 6 + self.epss * 40      # maks 60 + 40 = 100
+        return min(89, round(raw))
+
+    @property
+    def priority_label(self) -> str:
+        p = self.priority
+        if p >= 95:
+            return "TƏCİLİ"        # KEV — real istismar olunur
+        if p >= 70:
+            return "YÜKSƏK"
+        if p >= 40:
+            return "ORTA"
+        return "AŞAĞI"
 
     @property
     def year(self) -> str:

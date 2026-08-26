@@ -3,38 +3,60 @@
 Build curated collections of CVEs from the command line. Search the public NVD
 database, save vulnerabilities into named collections, and export them to Markdown.
 
-A study and reference tool for people learning security: track the CVEs you've read
-about, group them by theme, and keep your own searchable vulnerability notebook.
+A vulnerability triage tool. It doesn't just list CVEs — it tells you **which ones to
+fix first**, by combining three signals every security team relies on:
+
+- **CVSS** — how severe is it?
+- **CISA KEV** — is it *actually being exploited* right now?
+- **EPSS** — how *likely* is it to be exploited in the next 30 days?
+
+Because a "critical" CVE nobody exploits is often less urgent than a "medium" one that's
+in active ransomware campaigns.
 
 ```bash
-python3 cvault.py add CVE-2021-44228 CVE-2014-6271 CVE-2014-0160 -k classics
+python3 cvault.py add CVE-2021-44228 CVE-2019-0708 CVE-2017-0144 -k classics
 python3 cvault.py view classics
-python3 cvault.py export classics --fayl classics.md
 ```
 
 ```
-╭──────────────── Kolleksiya statistikası ─────────────────╮
-│     Kolleksiya   classics                                │
-│       Cəmi CVE   3                                        │
-│ Ciddiliyə görə   Critical: 2   High: 1                   │
-│    İllərə görə   2021:1  2014:2                           │
-╰──────────────────────────────────────────────────────────╯
+╭───────────────── İlk növbədə düzəlt ─────────────────╮
+│   Triaj:  3 TƏCİLİ  (real istismar olunur — yamaq)   │
+│           3 ransomware kampaniyalarında istifadə     │
+╰──────────────────────────────────────────────────────╯
 
-CVE             Ciddilik   Bal  İl    Təsvir
-CVE-2021-44228  CRITICAL  10.0  2021  Apache Log4j2 JNDI RCE (Log4Shell)
-CVE-2014-6271   CRITICAL   9.8  2014  GNU Bash Shellshock
-CVE-2014-0160   HIGH       7.5  2014  OpenSSL Heartbleed
+CVE             Prioritet     KEV          EPSS  Ciddilik   İl
+CVE-2021-44228  100 TƏCİLİ    ● ransomware 100%  CRITICAL  2021   Log4Shell
+CVE-2019-0708   100 TƏCİLİ    ● ransomware 100%  CRITICAL  2019   BlueKeep
+CVE-2017-0144   100 TƏCİLİ    ● ransomware  99%  HIGH      2017   EternalBlue
 ```
+
+Notice EternalBlue is only CVSS "HIGH" but ranks **100 TƏCİLİ** — because it's used in
+ransomware. That's the whole point: severity alone lies.
 
 ## Why
 
-CVE data is public and huge, but there's no simple way to keep a *personal,
-organised* set of the ones you care about. Cvault is that: fetch by keyword,
-severity, or weakness type (CWE), save into themed collections, and export
-clean Markdown for notes, blog posts, or a study repo.
+You can't patch everything. Real vulnerability management is about **prioritisation** —
+and Cvault does exactly what a security engineer does by hand:
 
-No account, no database to install, no API key required. Data comes straight
-from [NVD](https://nvd.nist.gov/), the U.S. government's National Vulnerability Database.
+1. Pull CVEs from [NVD](https://nvd.nist.gov/) (the U.S. National Vulnerability Database).
+2. Enrich them with [CISA KEV](https://www.cisa.gov/known-exploited-vulnerabilities-catalog)
+   (is it exploited?) and [EPSS](https://www.first.org/epss/) (will it be?).
+3. Compute a single **priority score (0–100)** and rank the list.
+
+All three data sources are free and public. No account, no database, no API key required
+(an NVD key just makes fetching faster).
+
+### The priority score
+
+```
+if in CISA KEV (actively exploited):
+    100  if used in ransomware campaigns
+    95   otherwise
+else:
+    CVSS × 6  +  EPSS × 40      (capped at 89, so KEV always wins)
+```
+
+This guarantees anything actively exploited outranks any theoretical vulnerability.
 
 ## Install
 
@@ -67,7 +89,10 @@ cvault.py fetch <keyword> -k <name>     search NVD and add results to a collecti
 cvault.py add <CVE-ID...> -k <name>     add specific CVEs by ID
 cvault.py show <CVE-ID>                 full detail of one CVE
 cvault.py list                          all collections
-cvault.py view <name>                   show a collection
+cvault.py enrich <name>                 add KEV + EPSS exploitation data
+cvault.py view <name>                   show a collection (priority-ranked)
+    --tecili                            only KEV (actively exploited) ones
+    --sirala prioritet|ciddilik         sort order (default: priority)
     --axtar log4j                       search within it
     --yalnız CRITICAL                   filter by severity
 cvault.py export <name> --fayl out.md   export to Markdown
@@ -119,16 +144,29 @@ retried (nvd.py)                   collection, dedup by CVE ID
 python3 -m unittest discover -s tests -t .
 ```
 
-17 tests, all offline (the NVD response is mocked) — parsing, CVSS version
-priority, collection storage, dedup, search, and Markdown export.
+26 tests, all offline (network responses are mocked) — parsing, CVSS version
+priority, KEV/EPSS enrichment, the priority formula, collection storage, dedup,
+search, and Markdown export.
+
+## Data sources
+
+| Source | What | Cost |
+|---|---|---|
+| [NVD](https://nvd.nist.gov/) | CVE records, CVSS scores, CWEs | Free (optional API key) |
+| [CISA KEV](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) | Actively exploited list | Free, no key |
+| [EPSS](https://www.first.org/epss/) | Exploitation probability | Free, no key |
 
 ## Roadmap
 
-- KEV flag — mark CVEs on CISA's Known Exploited Vulnerabilities list
-- EPSS score — probability a CVE will be exploited
-- HTML export with severity charts
-- `diff` between two collections
-- Watch mode — alert when a new CVE matches a saved query
+- [x] **KEV flag** — CISA Known Exploited Vulnerabilities
+- [x] **EPSS score** — exploitation probability
+- [x] **Priority ranking** — combined fix-first score
+- [ ] Dependency scan — read `requirements.txt` / `package.json` with **version-precise**
+      CPE matching (keyword matching is too noisy to ship)
+- [ ] HTML export with priority/severity charts
+- [ ] `diff` between two collections (what changed since last scan)
+- [ ] Watch mode — alert when a new CVE matches a saved query
+- [ ] PyPI package so `pipx run cvault` works
 
 ## License
 

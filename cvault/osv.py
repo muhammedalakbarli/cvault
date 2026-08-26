@@ -1,7 +1,7 @@
-"""OSV.dev client — turns installed packages into precise vulnerability findings.
+"""OSV.dev client - turns installed packages into precise vulnerability findings.
 
 OSV.dev (Open Source Vulnerabilities, run by Google) answers the daily question:
-"given this exact package and version, what is it vulnerable to?" — with no guessing.
+"given this exact package and version, what is it vulnerable to?" - with no guessing.
 This is what makes a scanner accurate instead of noisy keyword matching.
 """
 from __future__ import annotations

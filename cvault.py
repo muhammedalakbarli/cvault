@@ -243,7 +243,7 @@ def cmd_scan(args: argparse.Namespace) -> int:
     packages = sorted(set(packages))
     if not packages:
         console.print("[yellow]No exactly-pinned packages to check.[/] "
-                      "(Ranges like ^1.2.0 are skipped — scan a lockfile for full coverage.)")
+                      "(Ranges like ^1.2.0 are skipped - scan a lockfile for full coverage.)")
         return 1
 
     console.print(f"[dim]Querying OSV.dev for {len(packages)} packages...[/]")

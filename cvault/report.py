@@ -224,7 +224,7 @@ def scan_report(findings, packages_scanned: int, errors: list[str]) -> None:
                   f.fixed_version or "-")
     console.print(t)
 
-    # recommended upgrades — the actionable takeaway
+    # recommended upgrades - the actionable takeaway
     upgrades: dict[tuple[str, str, str], set[str]] = defaultdict(set)
     for f in findings:
         if f.fixed_version:

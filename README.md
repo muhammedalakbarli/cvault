@@ -99,7 +99,7 @@ This guarantees anything actively exploited outranks any theoretical vulnerabili
 ## Install
 
 ```bash
-git clone https://github.com/<you>/cvault
+git clone https://github.com/muhammedalakbarli/cvault
 cd cvault
 python3 -m pip install -r requirements.txt   # just 'rich'
 python3 cvault.py list

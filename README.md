@@ -1,5 +1,7 @@
 # Cvault
 
+[![tests](https://github.com/muhammedalakbarli/cvault/actions/workflows/tests.yml/badge.svg)](https://github.com/muhammedalakbarli/cvault/actions/workflows/tests.yml)
+
 A command-line vulnerability triage tool. Point it at your project and it tells you
 **which vulnerabilities to fix first** - and exactly what to upgrade to.
 
